@@ -38,7 +38,8 @@
 
     const DEBUG = false;
 
-    const frameBuffer = new Array(TOTAL_FRAMES).fill(null);
+    const frameCache = new Map();
+    const MAX_CACHE_SIZE = 20;
     const loadingSlots = new Set();
     const MAX_CONCURRENT = 8;
 
@@ -63,14 +64,14 @@
 
     function preloadFrame(index) {
         if (index < 0 || index > FINAL_FRAME) return Promise.resolve(null);
-        if (frameBuffer[index] !== null) return Promise.resolve(frameBuffer[index]);
+        if (frameCache.has(index)) return Promise.resolve(frameCache.get(index));
         if (loadingSlots.size >= MAX_CONCURRENT && !loadingSlots.has(index)) return Promise.resolve(null);
 
         loadingSlots.add(index);
 
         return new Promise((resolve) => {
             const img = new Image();
-            img.decoding = 'sync';
+            img.decoding = 'async';
             img.src = getFilename(index);
 
             if (img.complete) {
@@ -86,10 +87,25 @@
     }
 
     function handleLoad(index, img, resolve) {
-        frameBuffer[index] = img;
+        // Enforce cache limit
+        if (frameCache.size >= MAX_CACHE_SIZE) {
+            // Find furthest frame to evict
+            let furthestIndex = -1;
+            let maxDist = -1;
+            for (const key of frameCache.keys()) {
+                const dist = Math.abs(key - lastFrameIndex);
+                if (dist > maxDist) {
+                    maxDist = dist;
+                    furthestIndex = key;
+                }
+            }
+            if (furthestIndex !== -1) frameCache.delete(furthestIndex);
+        }
+
+        frameCache.set(index, img);
         loadingSlots.delete(index);
 
-        if (DEBUG) console.log(`Frame loaded: ${index}`);
+        if (DEBUG) console.log(`Frame loaded: ${index}. Cache size: ${frameCache.size}`);
 
         resolve(img);
     }
@@ -113,17 +129,15 @@
         let closest = -1;
         let minDist = Infinity;
 
-        for (let i = 0; i <= FINAL_FRAME; i++) {
-            if (frameBuffer[i] !== null) {
-                const dist = Math.abs(i - clampedTarget);
-                if (dist < minDist) {
-                    minDist = dist;
-                    closest = i;
-                }
+        for (const [index, img] of frameCache.entries()) {
+            const dist = Math.abs(index - clampedTarget);
+            if (dist < minDist) {
+                minDist = dist;
+                closest = index;
             }
         }
 
-        if (closest === -1 && frameBuffer[FINAL_FRAME] !== null) {
+        if (closest === -1 && frameCache.has(FINAL_FRAME)) {
             return FINAL_FRAME;
         }
         return closest;
@@ -149,7 +163,7 @@
         const indices = [];
         for (let i = 1; i <= ahead; i++) {
             const idx = fromIndex + i;
-            if (idx <= FINAL_FRAME && frameBuffer[idx] === null && !loadingSlots.has(idx)) {
+            if (idx <= FINAL_FRAME && !frameCache.has(idx) && !loadingSlots.has(idx)) {
                 indices.push(idx);
             }
         }
@@ -163,7 +177,7 @@
         const indices = [];
         for (let i = 1; i <= behind; i++) {
             const idx = fromIndex - i;
-            if (idx >= 0 && frameBuffer[idx] === null && !loadingSlots.has(idx)) {
+            if (idx >= 0 && !frameCache.has(idx) && !loadingSlots.has(idx)) {
                 indices.push(idx);
             }
         }
@@ -175,7 +189,8 @@
 
     async function initialBulkPreload() {
         const batch = [];
-        for (let i = 0; i <= FINAL_FRAME; i++) {
+        // Preload first few frames as requested
+        for (let i = 0; i < Math.min(5, FINAL_FRAME + 1); i++) {
             batch.push(preloadFrame(i));
         }
 
@@ -354,13 +369,13 @@
                 frameIndex = Math.min(FINAL_FRAME, Math.max(0, Math.round(eased * FINAL_FRAME)));
             }
 
-            let frame = frameBuffer[frameIndex];
+            let frame = frameCache.get(frameIndex);
             if (!frame) {
                 const available = getClosestAvailableFrame(frameIndex);
-                if (available >= 0 && frameBuffer[available]) {
-                    frame = frameBuffer[available];
-                } else if (frameBuffer[FINAL_FRAME]) {
-                    frame = frameBuffer[FINAL_FRAME];
+                if (available >= 0) {
+                    frame = frameCache.get(available);
+                } else if (frameCache.has(FINAL_FRAME)) {
+                    frame = frameCache.get(FINAL_FRAME);
                 }
             }
 
@@ -637,14 +652,14 @@
             frameIndex = Math.min(FINAL_FRAME, Math.max(0, Math.round(eased * FINAL_FRAME)));
         }
 
-        if (frameBuffer[frameIndex]) {
-            drawFrame(frameBuffer[frameIndex]);
+        if (frameCache.has(frameIndex)) {
+            drawFrame(frameCache.get(frameIndex));
         } else {
             const available = getClosestAvailableFrame(frameIndex);
-            if (available >= 0 && frameBuffer[available]) {
-                drawFrame(frameBuffer[available]);
-            } else if (frameBuffer[FINAL_FRAME]) {
-                drawFrame(frameBuffer[FINAL_FRAME]);
+            if (available >= 0) {
+                drawFrame(frameCache.get(available));
+            } else if (frameCache.has(FINAL_FRAME)) {
+                drawFrame(frameCache.get(FINAL_FRAME));
             }
         }
 
